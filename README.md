@@ -1,190 +1,210 @@
-# AI Traffic Violation Detection
+# AI Traffic Violation Detection (SmartTraffic AI)
 
-Hệ thống phát hiện vi phạm giao thông bằng AI, gồm hai loại vi phạm:
+An AI-powered traffic violation detection web application built with **FastAPI**, **Ultralytics YOLO**, and **React**. It detects two types of traffic violations from uploaded images and videos:
 
-- **Không đội mũ bảo hiểm**: phát hiện trên ảnh và video.
-- **Vượt đèn đỏ**: phát hiện trên video, dựa trên vạch dừng do người dùng tự vẽ và đèn giao thông mô phỏng (xanh/đỏ luân phiên).
-
-Dự án gồm backend **FastAPI** chạy mô hình **YOLO (Ultralytics)** và frontend **React** để upload, xem kết quả theo thời gian thực qua WebSocket và xuất danh sách vi phạm ra CSV.
-
-> Tài liệu thiết kế chi tiết (kiến trúc, luồng dữ liệu, thuật toán): [THIET_KE_HE_THONG.md](THIET_KE_HE_THONG.md)
+- **No-Helmet Violation:** Detected on both images and videos using a YOLO helmet model (`best3.pt`) with temporal score smoothing across tracked frames to reduce false positives.
+- **Red-Light Violation:** Detected on videos using a YOLO vehicle model (`best_v6.pt`), ByteTrack object tracking, a user-drawn virtual stop line on the first frame, and a timer-based traffic signal simulation.
 
 ---
 
-## Tính năng
+## Features
 
-- Upload **ảnh** → nhận ảnh đã đánh dấu và danh sách người không đội mũ bảo hiểm.
-- Upload **video** → vẽ vạch dừng trên khung hình đầu tiên → xử lý video, kết quả được stream về trình duyệt theo từng lô khung hình.
-- Theo dõi đối tượng (tracking) qua các khung hình, dùng **điểm vi phạm tích lũy** để giảm báo nhầm khi phát hiện mũ bảo hiểm.
-- **Loại bỏ vi phạm trùng lặp** khi tracker đổi ID hoặc các box chồng lấn nhau (theo IoU, khoảng cách tâm và cửa sổ thời gian).
-- Đếm phương tiện theo loại (ô tô, xe buýt, xe tải, xe máy, xe đạp).
-- Bảng ghi nhận vi phạm, tải về file **CSV** (UTF-8, mở được bằng Excel).
+- **Image Analysis:** Upload a traffic photo (`JPEG`/`PNG`) to receive an annotated image with bounding boxes and a list of helmet/no-helmet detections.
+- **Video Analysis with Live Streaming:** Upload a video (`.mp4`, `.avi`, `.mov`, `.mkv`, `.webm`), draw a stop line on the first frame, and stream real-time detection batches (`frame_batch`) over WebSocket while watching playback.
+- **Multi-Object Tracking & Deduplication:** Uses ByteTrack (`bytetrack.yaml`) with accumulated violation scoring for helmet checks and IoU / center-distance / time-window deduplication (`ViolationDeduper`) to prevent duplicate alerts when tracker IDs flicker.
+- **Vehicle Counting & Statistics:** Tracks violation counts by category (`No Helmet`, `Total Violations`, and vehicle types such as `car`, `bus`, `truck`, `motorcycle`, `bicycle`).
+- **CSV Export:** View timestamped violation records synchronized with video playback and export them as `traffic_violations.csv` (UTF-8 with BOM for Excel compatibility).
 
-## Kiến trúc
+---
 
+## Architecture
+
+```text
+┌──────────────────────────┐   HTTP / WebSocket   ┌────────────────────────────┐
+│  React Frontend (web/)   │ ───────────────────▶ │  FastAPI Backend (backend/)│
+│  - Image & video upload  │                      │  - REST + WS streaming     │
+│  - Stop-line drawing UI  │ ◀─────────────────── │  - ByteTrack & dedupe      │
+│  - Live overlay & CSV    │  frame_batch, stats  │  - Signal timer simulation │
+└──────────────────────────┘                      └─────────────┬──────────────┘
+                                                                │
+                                                  ┌─────────────▼──────────────┐
+                                                  │  YOLO Models (ai_modules/) │
+                                                  │  - best3.pt   (helmet)     │
+                                                  │  - best_v6.pt (vehicle)    │
+                                                  └────────────────────────────┘
 ```
-┌───────────────────────┐   HTTP / WebSocket   ┌────────────────────────┐
-│  React (web/)         │ ───────────────────▶ │  FastAPI (backend/)    │
-│  - Upload ảnh/video   │                      │  - REST + WebSocket    │
-│  - Vẽ vạch dừng       │ ◀─────────────────── │  - Tracking, dedupe    │
-│  - Hiển thị vi phạm   │  frame_batch, kết quả│  - Mô phỏng đèn đỏ     │
-└───────────────────────┘                      └───────────┬────────────┘
-                                                           │
-                                               ┌───────────▼────────────┐
-                                               │  YOLO (ai_modules/)    │
-                                               │  - best3.pt  (mũ BH)   │
-                                               │  - best_v6.pt (xe)     │
-                                               └────────────────────────┘
-```
 
-## Cấu trúc thư mục
+---
 
-```
-ai-traffic-violation-detection/
+## Project Structure
+
+```text
+.
 ├── ai_modules/
 │   ├── helmet_detect/
-│   │   ├── training/            # Notebook huấn luyện + data.yaml.example
-│   │   └── weights/best3.pt     # Mô hình phát hiện mũ bảo hiểm
+│   │   ├── training/             # Training notebook & data.yaml.example
+│   │   └── weights/best3.pt      # Pretrained helmet detection weights (Git LFS)
 │   └── vehicle_detect/
-│       ├── training/            # Notebook huấn luyện + data.yaml.example
-│       └── weights/best_v6.pt   # Mô hình phát hiện phương tiện
+│       ├── training/             # Training notebook & data.yaml.example
+│       └── weights/best_v6.pt    # Pretrained vehicle detection weights (Git LFS)
 ├── backend/
-│   ├── main.py                  # FastAPI app, các endpoint, vòng xử lý video
-│   ├── config.py                # Cấu hình (đọc từ biến môi trường)
-│   ├── red_light_service.py     # Service phát hiện vượt đèn đỏ
-│   ├── red_light_utils.py       # Kiểm tra cắt vạch, mô phỏng đèn giao thông
-│   ├── dedupe_utils.py          # Loại bỏ vi phạm trùng lặp
-│   ├── requirements.txt
-│   └── temp_videos/             # Video upload tạm (tự xoá sau khi xử lý)
+│   ├── main.py                   # FastAPI app, REST & WebSocket endpoints, inference loop
+│   ├── config.py                 # Environment-configurable settings
+│   ├── red_light_service.py      # Vehicle tracking & red-light crossing service
+│   ├── red_light_utils.py        # Line-crossing geometry & traffic signal simulation
+│   ├── dedupe_utils.py           # Spatial & temporal violation deduplication
+│   ├── requirements.txt          # Python dependencies
+│   └── temp_videos/              # Temporary upload folder (auto-cleaned after processing)
 ├── web/
-│   └── src/
-│       ├── components/          # UploadSection, DetectionViewer, LineDrawerOverlay, ViolationPanel
-│       ├── hooks/               # useVideoDetectionBackend, useDetectionLogs
-│       ├── config.js            # URL API / WebSocket
-│       └── App.js
-└── THIET_KE_HE_THONG.md         # Tài liệu thiết kế hệ thống
+│   ├── public/                   # Static assets
+│   ├── src/
+│   │   ├── components/           # DetectionViewer, LineDrawerOverlay, UploadSection, ViolationPanel
+│   │   ├── hooks/                # useVideoDetectionBackend, useDetectionLogs
+│   │   ├── config.js             # Backend API & WebSocket base URLs
+│   │   └── App.js                # Main React application
+│   ├── package.json
+│   └── package-lock.json
+├── .gitattributes                # Git LFS tracking for *.pt and *.zip
+└── THIET_KE_HE_THONG.md          # Original system design document
 ```
 
-## Yêu cầu
+---
 
-- Python 3.9+
-- Node.js 18+ và npm
-- (Tuỳ chọn) GPU NVIDIA + CUDA để suy luận nhanh hơn; không có GPU vẫn chạy được trên CPU nhưng chậm hơn.
+## Prerequisites
 
-## Cài đặt và chạy
+- **Python** `3.9+` (tested on Python `3.13`)
+- **Node.js** `18+` and **npm**
+- **Git LFS** (required to download the pretrained `.pt` model files when cloning)
+- *(Optional)* NVIDIA GPU with CUDA for faster inference; runs on CPU by default if CUDA PyTorch is not installed.
 
-### 1. Clone
+---
+
+## Setup & Running Locally
+
+### 1. Clone the Repository (with Git LFS)
 
 ```bash
-git clone https://github.com/NgHaiDuong205/ai-traffic-violation-detection.git
-cd ai-traffic-violation-detection
+git lfs install
+git clone https://github.com/sathya200654/traffic.git
+cd traffic
+git lfs pull
 ```
 
-Các file trọng số `best3.pt` và `best_v6.pt` đã có sẵn trong repo.
+Verify that both `ai_modules/helmet_detect/weights/best3.pt` and `ai_modules/vehicle_detect/weights/best_v6.pt` are ~21.5 MB each (not 133-byte LFS pointer files).
 
-### 2. Backend
+### 2. Start the Backend (`backend/`)
 
-```bash
+> **Important:** Run `uvicorn` from inside the `backend/` folder because `main.py` imports sibling modules (`config`, `red_light_service`, `dedupe_utils`) directly.
+
+**Windows (PowerShell):**
+
+```powershell
 cd backend
 python -m venv venv
-
-# Windows
-venv\Scripts\activate
-# macOS / Linux
-source venv/bin/activate
-
+.\venv\Scripts\Activate.ps1
 pip install -r requirements.txt
+pip install lap
 uvicorn main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-Lệnh `uvicorn` phải chạy **trong thư mục `backend/`** vì `main.py` import trực tiếp các module cùng thư mục.
+**macOS / Linux:**
 
-Kiểm tra: mở http://localhost:8000 (health check) hoặc http://localhost:8000/docs (Swagger UI).
+```bash
+cd backend
+python3 -m venv venv
+source venv/bin/activate
+pip install -r requirements.txt
+pip install lap
+uvicorn main:app --reload --host 0.0.0.0 --port 8000
+```
 
-### 3. Frontend
+Verify the backend at `http://localhost:8000` (health check) or `http://localhost:8000/docs` (Swagger UI).
 
-Mở một terminal khác:
+### 3. Start the Frontend (`web/`)
+
+Open a second terminal:
 
 ```bash
 cd web
-npm install
+npm ci
 npm start
 ```
 
-Ứng dụng chạy tại http://localhost:3000.
+*(If `npm install` hits a peer dependency conflict with React 19 and `react-scripts`, use `npm ci` or `npm install --legacy-peer-deps`.)*
 
-Nếu backend không chạy ở `localhost:8000`, tạo file `web/.env`:
+Open `http://localhost:3000` in your browser.
+
+If the backend runs on a different host or port, create `web/.env`:
 
 ```env
 REACT_APP_API_BASE_URL=http://<host>:8000
 REACT_APP_WS_BASE_URL=ws://<host>:8000
 ```
 
-## Cách sử dụng
+---
 
-1. Mở http://localhost:3000.
-2. **Ảnh**: chọn file ảnh → hệ thống trả về ảnh đã đánh dấu và danh sách vi phạm không đội mũ bảo hiểm.
-3. **Video**:
-   1. Chọn file video (`.mp4`, `.avi`, `.mov`, `.mkv`, `.webm`, tối đa 500 MB).
-   2. Vẽ vạch dừng trên khung hình đầu tiên.
-   3. Bắt đầu xử lý: thanh tiến trình, bounding box và trạng thái đèn được cập nhật theo thời gian thực.
-4. Xem danh sách trong bảng **Ghi nhận vi phạm** và bấm tải CSV nếu cần.
+## How to Use
 
-## API
+1. Open `http://localhost:3000` and verify the header badge reads **System Active**.
+2. **Image Detection (Helmet Check):**
+   - Click or drag-and-drop an image onto **Upload image / video for analysis**.
+   - View the annotated bounding boxes in **Detection Viewer** and detected entries in **Violation Records**.
+3. **Video Detection (Red-Light + Helmet Check):**
+   - Upload a traffic video (`.mp4`, `.avi`, `.mov`, `.mkv`, `.webm`).
+   - On the first frame overlay:
+     1. Click the **start point** on one side of the road/stop line.
+     2. Click the **end point** on the opposite side to draw the virtual stop line.
+     3. Click **Confirm & Run**.
+   - Watch real-time bounding boxes, the simulated **SIGNAL** countdown (`green` / `red`), live violation counters, and timestamped entries in **Violation Records**.
+4. Click **Download CSV** in the **Violation Records** header to save `traffic_violations.csv`.
 
-| Phương thức | Endpoint | Mô tả |
+---
+
+## API Overview
+
+| Method | Endpoint | Description |
 |---|---|---|
 | `GET` | `/` | Health check |
-| `POST` | `/api/detect` | Phát hiện không đội mũ bảo hiểm trên ảnh (`multipart/form-data`, field `file`) |
-| `POST` | `/api/upload_video` | Upload video, trả về tên file đã lưu tạm |
-| `GET` | `/api/video_first_frame/{filename}` | Lấy khung hình đầu tiên để vẽ vạch dừng |
-| `WS` | `/api/ws/video/{filename}?line_coords=...` | Xử lý video và stream kết quả |
+| `POST` | `/api/detect` | Run helmet violation detection on an uploaded image (`multipart/form-data`, field `file`) |
+| `POST` | `/api/upload_video` | Upload a video to `backend/temp_videos/` and return its generated filename |
+| `GET` | `/api/video_first_frame/{filename}` | Return the first frame as a base64 JPEG for stop-line drawing |
+| `WS` | `/api/ws/video/{filename}?line_coords=...` | Stream frame batches, progress updates, and final violation statistics |
 
-Các message WebSocket gửi về client:
+---
 
-```jsonc
-{ "status": "processing", "progress": 42 }                       // tiến trình
-{ "status": "frame_batch", "frames": [ { "time_sec": 1.2, "light_state": "red", "bboxes": [...] } ] }
-{ "status": "completed", "result": { "violations": [...], "stats": {...} } }
-{ "error": "..." }                                                // lỗi
-```
+## Configuration
 
-## Cấu hình
+All settings in `backend/config.py` can be overridden with environment variables. Common options:
 
-Mọi tham số trong [backend/config.py](backend/config.py) đều có thể ghi đè bằng biến môi trường. Một số tham số thường dùng:
-
-| Biến môi trường | Mặc định | Ý nghĩa |
+| Variable | Default | Purpose |
 |---|---|---|
-| `HELMET_MODEL_PATH` | `ai_modules/helmet_detect/weights/best3.pt` | Đường dẫn mô hình mũ bảo hiểm |
-| `VEHICLE_MODEL_PATH` | `ai_modules/vehicle_detect/weights/best_v6.pt` | Đường dẫn mô hình phương tiện |
-| `FRAME_SKIP` | `2` | Xử lý 1 trên N khung hình (tăng để chạy nhanh hơn) |
-| `HELMET_VIOLATION_SCORE_THRESHOLD` | `10` | Ngưỡng điểm để xác nhận vi phạm mũ bảo hiểm |
-| `VIOLATION_DEDUPE_TIME_WINDOW_SEC` | `1.5` | Cửa sổ thời gian gộp vi phạm trùng |
-| `TRAFFIC_LIGHT_GREEN_DURATION_SEC` / `TRAFFIC_LIGHT_RED_DURATION_SEC` | xem `config.py` | Thời lượng đèn xanh / đỏ mô phỏng |
-| `MAX_VIDEO_UPLOAD_BYTES` | `500 MB` | Dung lượng video tối đa |
-| `MODEL_EXECUTOR_MAX_WORKERS` | `2` | Số luồng chạy suy luận |
+| `HELMET_MODEL_PATH` | `ai_modules/helmet_detect/weights/best3.pt` | Path to helmet YOLO weights |
+| `VEHICLE_MODEL_PATH` | `ai_modules/vehicle_detect/weights/best_v6.pt` | Path to vehicle YOLO weights |
+| `FRAME_SKIP` | `2` | Process 1 out of every `N` frames (higher = faster on CPU) |
+| `HELMET_VIOLATION_SCORE_THRESHOLD` | `10` | Accumulated score needed to confirm a no-helmet violation |
+| `VIOLATION_DEDUPE_TIME_WINDOW_SEC` | `1.5` | Time window (seconds) for suppressing duplicate alerts |
+| `TRAFFIC_LIGHT_GREEN_DURATION_SEC` | `10` | Simulated green phase duration (seconds) |
+| `TRAFFIC_LIGHT_RED_DURATION_SEC` | `10` | Simulated red phase duration (seconds) |
+| `MAX_VIDEO_UPLOAD_BYTES` | `524288000` (500 MB) | Maximum uploaded video size |
+| `MODEL_EXECUTOR_MAX_WORKERS` | `2` | Thread pool worker count for YOLO inference |
 
-Ví dụ (PowerShell):
+Example in PowerShell:
 
 ```powershell
 $env:FRAME_SKIP = "3"; uvicorn main:app --port 8000
 ```
 
-## Huấn luyện lại mô hình
+---
 
-Notebook huấn luyện nằm tại:
+## Known Limitations
 
-- [ai_modules/helmet_detect/training/train_model.ipynb](ai_modules/helmet_detect/training/train_model.ipynb)
-- [ai_modules/vehicle_detect/training/train_model.ipynb](ai_modules/vehicle_detect/training/train_model.ipynb)
+- **Simulated Traffic Signal:** The traffic light alternates strictly on a timer (`10s` green, `10s` red by default) rather than reading actual traffic lights in the video footage.
+- **No License Plate Recognition (ANPR):** Vehicles are tracked by ByteTrack IDs (`#1`, `#2`, etc.) without license plate OCR.
+- **Session-Only Storage:** Violation logs are held in browser memory and exported to CSV; there is no backend database.
+- **Live Browser Overlays:** For videos, bounding boxes and the stop line are rendered as live overlays in the React player rather than exporting a re-encoded `.mp4` file.
 
-Sao chép `data.yaml.example` thành `data.yaml`, chỉnh đường dẫn dataset rồi chạy notebook. Dataset, `data.yaml` và thư mục `runs/` không được đưa lên git. Sau khi huấn luyện, đặt file trọng số mới vào thư mục `weights/` hoặc trỏ tới bằng `HELMET_MODEL_PATH` / `VEHICLE_MODEL_PATH`.
+---
 
-## Hạn chế
+## Tech Stack
 
-- Đèn giao thông là **mô phỏng theo chu kỳ thời gian**, chưa nhận diện trạng thái đèn thật trong video.
-- Chưa nhận diện biển số xe.
-- Kết quả chỉ lưu phía trình duyệt (xuất CSV), chưa có cơ sở dữ liệu.
-
-## Công nghệ
-
-FastAPI · Uvicorn · Ultralytics YOLO · OpenCV · NumPy · React 19 · WebSocket
+`FastAPI` · `Uvicorn` · `Ultralytics YOLO` · `ByteTrack` · `OpenCV` · `NumPy` · `React 19` · `WebSocket`
